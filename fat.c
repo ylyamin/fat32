@@ -1,3 +1,12 @@
+/*
+ * From https://github.com/strawberryhacker/fat32 (commit 43a12562b255), BSD-3-Clause, see LICENCE.
+ * Local changes for allwinner_d1_hal:
+ *  - accept MBR partition type 0x0B as well as 0x0C
+ *  - fix inverted BPB_ExtFlags mirror bit (FAT #2 was never updated)
+ *  - limit cluster allocation to the real cluster count
+ *  - replace __builtin_ctz (needs libgcc)
+ *  - LFN 0xFF check also works where char is signed
+ */
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025, Bjørn Brodtkorb. All rights reserved.
 
@@ -692,7 +701,7 @@ static int parse_lfn_name(Dir* dir)
 
     for (int i = 0; i < 13; i++)
     {
-      char c = lfn->raw[g_lfn_indices[i]];
+      uint8_t c = lfn->raw[g_lfn_indices[i]];
 
       if (c == 0xff)
         return FAT_ERR_BROKEN; // 0x00 must be first
@@ -989,7 +998,8 @@ static bool get_part_lba(uint8_t* buf, int partition, uint32_t* lba)
   if (mbr->sig != 0xaa55)
     return false;
 
-  if (mbr->part[partition].type != 0x0c) // Must be FAT32
+  uint8_t type = mbr->part[partition].type;
+  if (type != 0x0c && type != 0x0b) // FAT32 (LBA or CHS)
     return false;
   
   *lba = mbr->part[partition].lba;
@@ -1080,15 +1090,22 @@ int fat_mount(DiskOps* ops, int partition, Fat* fat, const char* name)
   // Global buffer contains BPB when probe succeeds
   Bpb* bpb = (Bpb*)g_buf;
 
-  bool mirror    = (bpb->ext_flags & EXT_FLAG_MIRROR) != 0;
+  // ExtFlags bit 7 = 0 means "mirror to all FATs" (FAT32 spec)
+  bool mirror    = (bpb->ext_flags & EXT_FLAG_MIRROR) == 0;
   bool use_first = (bpb->ext_flags & EXT_FLAG_SECOND) == 0;
 
   uint32_t fat_0 = lba + bpb->res_sect_cnt;
   uint32_t fat_1 = lba + bpb->res_sect_cnt + bpb->sect_per_fat_32;
   
-  fat->clust_shift = __builtin_ctz(bpb->sect_per_clust);
+  // No __builtin_ctz: would need libgcc (__ctzdi2) on rv64imafd
+  fat->clust_shift = 0;
+  while ((1u << fat->clust_shift) < bpb->sect_per_clust)
+    fat->clust_shift++;
   fat->clust_msk = bpb->sect_per_clust - 1;
-  fat->clust_cnt = bpb->sect_per_fat_32 * 128;
+  // Real clusters + 2, not FAT slots: the FAT is rounded up and has unusable tail entries
+  fat->clust_cnt = (bpb->sect_cnt_32 - (bpb->res_sect_cnt + bpb->fat_cnt * bpb->sect_per_fat_32)) / bpb->sect_per_clust + 2;
+  if (fat->clust_cnt > bpb->sect_per_fat_32 * 128)
+    fat->clust_cnt = bpb->sect_per_fat_32 * 128;
   fat->root_clust = bpb->root_cluster;
   fat->fat_sect[0] = use_first ? fat_0 : fat_1;
   fat->fat_sect[1] = mirror ? (use_first ? fat_1 : fat_0) : 0;
