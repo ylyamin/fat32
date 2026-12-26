@@ -605,7 +605,7 @@ static char sfn_char(char c)
   const char* str = "!#$%&'()-@^_`{}~ "; // Allowed special characters
 
   c = to_upper(c);
-  if (c >= 'A' && c <= 'Z')
+  if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) // digits are valid in SFNs too
     return c;
   
   for (int i = 0; str[i]; i++)
@@ -728,6 +728,17 @@ static int parse_lfn_name(Dir* dir)
 }
 
 //------------------------------------------------------------------------------
+// FAT names are case-insensitive: "Hello.txt" finds "HELLO.TXT" and "hello.txt"
+static bool name_equal(const uint8_t* a, const char* b, int len)
+{
+  for (int i = 0; i < len; i++)
+  {
+    if (to_upper(a[i]) != to_upper(b[i]))
+      return false;
+  }
+  return true;
+}
+
 static int dir_search(Dir* dir, const char* name, int len, Loc* loc)
 {
   // Should it support matching SFN?
@@ -771,7 +782,7 @@ static int dir_search(Dir* dir, const char* name, int len, Loc* loc)
       if (sfn_is_free(sfn) || sfn_is_lfn(sfn) || g_crc != get_crc(sfn->name))
         return FAT_ERR_BROKEN;
 
-      if (g_len == len && !memcmp(g_buf, name, len))
+      if (g_len == len && name_equal(g_buf, name, len))
         return FAT_ERR_NONE;
     }
     else
